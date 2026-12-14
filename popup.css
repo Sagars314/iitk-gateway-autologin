@@ -1,0 +1,28 @@
+body { width: 280px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, sans-serif; color: #1c1c1e; }
+h1 { font-size: 15px; margin: 0 0 10px; }
+label { display: block; margin: 8px 0 3px; font-weight: 600; }
+input { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid #bbb; border-radius: 6px; font-size: 13px; }
+button { width: 100%; margin-top: 12px; padding: 8px; border: 1px solid #aaa; border-radius: 6px; background: #f3f3f3; font-size: 13px; cursor: pointer; }
+button.primary { background: #1f5fa8; border-color: #1f5fa8; color: #fff; }
+button:disabled { opacity: .6; cursor: default; }
+.status { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #999; }
+.dot.green { background: #2e9e4f; } .dot.amber { background: #e0a100; } .dot.red { background: #cc3b3b; }
+.detail { color: #555; margin: 2px 0 8px; }
+.error { color: #cc3b3b; margin: 8px 0 0; }
+.note { color: #777; font-size: 11px; margin: 8px 0 0; }
+@media (prefers-color-scheme: dark) {
+  body { background: #1c1c1e; color: #eee; }
+  input { background: #2a2a2d; color: #eee; border-color: #555; }
+  button { background: #2a2a2d; color: #eee; border-color: #555; }
+  button.primary { background: #2f6fbd; border-color: #2f6fbd; }
+  .detail { color: #aaa; } .note { color: #999; }
+}
+.banner {
+  height: 100px;
+  margin: -14px -14px 12px;   /* cancels the body padding so it spans edge to edge */
+  background: url('images/background.svg') center / cover no-repeat;
+}
+.remember { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-weight: 600; }
+.remember input { width: auto; margin: 0; }
+.warn { color: #b26a00; font-size: 11px; margin: 4px 0 0; }

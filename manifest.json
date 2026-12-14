@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "IITK Gateway Auto-Login",
+  "version": "1.0.0",
+  "description": "Logs in to the IITK Fortinet gateway and keeps the session alive. Credentials stay in memory by default, with optional device storage for auto-login.",
+  "permissions": ["storage", "alarms", "notifications"],
+  "host_permissions": ["https://gateway.iitk.ac.in:1003/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "IITK Gateway Auto-Login",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}

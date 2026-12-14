@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>IITK Gateway Auto-Login</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>  
+  <div class="banner"></div>
+  <h1>IITK Gateway</h1>
+
+  <div id="statusRow" class="status" hidden>
+    <span id="dot" class="dot"></span>
+    <span id="statusText"></span>
+  </div>
+  <p id="detail" class="detail" hidden></p>
+
+  <div id="loginView">
+    <label for="username">Username</label>
+    <input id="username" type="text" autocomplete="off">
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="off">
+    <label class="remember"><input id="remember" type="checkbox"> Remember on this device</label>
+    <p id="rememberWarn" class="warn" hidden>Saved unencrypted in this browser profile. Don't use this on shared or public computers.</p>
+    <p id="error" class="error" hidden></p>
+    <button id="connectBtn" class="primary">Connect</button>
+    <p id="storageNote" class="note"></p>
+  </div>
+
+  <div id="activeView" hidden>
+    <p id="savedNote" class="note" hidden>Login is saved on this device. Disconnecting erases it.</p>
+    <button id="disconnectBtn">Disconnect &amp; forget credentials</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
