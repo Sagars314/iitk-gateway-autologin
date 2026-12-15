@@ -11,7 +11,6 @@ const REFRESH_EVERY_MS = 20 * 60 * 1000;   // gateway timeout is 40 min; refresh
 const FETCH_TIMEOUT_MS = 15000;
 const MAX_AUTO_RELOGINS = 4;               // login-war protection...
 const RELOGIN_WINDOW_MS = 15 * 60 * 1000;  // ...within this window
-const MAX_BACKOFF_MS = 10 * 60 * 1000;
 
 class BadCredentialsError extends Error {}
 
@@ -133,7 +132,15 @@ async function doLogin(creds) {
 }
 
 function backoffMs(failures) {
-  return Math.min(60 * 1000 * Math.pow(2, Math.max(0, failures - 1)), MAX_BACKOFF_MS);
+  return Math.min(15000 * Math.pow(2, Math.max(0, failures - 1)), 60000);
+}
+
+function classifyError(err) {
+  console.warn('[iitk-autologin]', err?.name, err?.message);
+  if (err?.name === 'TypeError' || err?.name === 'AbortError') {
+    return 'Cannot reach the gateway (network). Retrying automatically.';
+  }
+  return `Unexpected response from the gateway: ${err?.message}. Retrying automatically.`;
 }
 
 async function attemptLogin(manual) {
@@ -175,7 +182,7 @@ async function attemptLogin(manual) {
       const failures = s.failures + 1;
       await setState({
         status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
-        message: 'Cannot reach the gateway. Will retry automatically.'
+        message: classifyError(err)
       });
     }
   }
@@ -197,11 +204,11 @@ async function refresh() {
       // Session is gone (login page, error page, anything unexpected) -> log in again
       await attemptLogin(false);
     }
-  } catch (_) {
+  } catch (err) {
     const failures = s.failures + 1;
     await setState({
       status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
-      message: 'Cannot reach the gateway. Will retry automatically.'
+      message: classifyError(err)
     });
   }
 }
@@ -214,6 +221,13 @@ async function tick() {
   if (now < s.nextAttemptAt) return;
   if (s.status === 'connected' && now - s.lastOkAt < REFRESH_EVERY_MS) return;
   await refresh();
+}
+
+async function retryNow() {
+  const s = await getState();
+  if (!s.active || (s.status !== 'offline' && s.status !== 'reconnecting')) return;
+  await setState({ nextAttemptAt: 0 });
+  await tick();
 }
 
 // ---------- user actions ----------
@@ -248,17 +262,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'getStatus') return fullStatus();
     if (msg.type === 'connect') return enqueue(() => connect(String(msg.username), String(msg.password), !!msg.remember));
     if (msg.type === 'disconnect') return enqueue(disconnect);
+    if (msg.type === 'retryNow') return enqueue(retryNow).then(fullStatus);
   })().then(sendResponse);
   return true; // async response
 });
 
 // ---------- scheduling ----------
 function ensureAlarm() {
-  chrome.alarms.get('tick', a => { if (!a) chrome.alarms.create('tick', { periodInMinutes: 1 }); });
+  chrome.alarms.get('tick', a => { if (!a) chrome.alarms.create('tick', { periodInMinutes: 0.5 }); });
 }
 chrome.runtime.onInstalled.addListener(ensureAlarm);
 chrome.runtime.onStartup.addListener(ensureAlarm);
 chrome.runtime.onStartup.addListener(() => enqueue(autoConnect));
 chrome.runtime.onInstalled.addListener(() => enqueue(autoConnect));
 chrome.alarms.onAlarm.addListener(a => { if (a.name === 'tick') enqueue(tick); });
+try { self.addEventListener('online', () => enqueue(retryNow)); } catch (_) {}
 ensureAlarm();

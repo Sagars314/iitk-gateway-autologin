@@ -35,8 +35,9 @@ function render(s) {
   if (s.status === 'bad_credentials') $('error').textContent = s.message;
 
   $('savedNote').hidden = !s.saved;
+  $('retryBtn').hidden = s.status !== 'offline' && s.status !== 'reconnecting';
 
-  if (!s.active && s.saved) $('remember').checked = true;
+  if (!s.active) $('remember').checked = !!s.saved;
   updateStorageNote();
 }
 
@@ -62,6 +63,13 @@ $('connectBtn').addEventListener('click', async () => {
   render(state);
 });
 
+$('retryBtn').addEventListener('click', async () => {
+  $('retryBtn').disabled = true;
+  const state = await chrome.runtime.sendMessage({ type: 'retryNow' });
+  $('retryBtn').disabled = false;
+  render(state);
+});
+
 $('disconnectBtn').addEventListener('click', async () => {
   $('disconnectBtn').disabled = true;
   const state = await chrome.runtime.sendMessage({ type: 'disconnect' });
@@ -79,4 +87,11 @@ function updateStorageNote() {
 }
 $('remember').addEventListener('change', updateStorageNote);
 updateStorageNote();
-refreshStatus();
+(async () => {
+  let s = await chrome.runtime.sendMessage({ type: 'getStatus' });
+  render(s);
+  if (s.status === 'offline') {
+    s = await chrome.runtime.sendMessage({ type: 'retryNow' });
+    render(s);
+  }
+})();
