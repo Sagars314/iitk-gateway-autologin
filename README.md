@@ -30,3 +30,4 @@ Unofficial student project. Not affiliated with or endorsed by IIT Kanpur or the
 - Credentials are stored only in `chrome.storage.session` (RAM) and, if you tick "Remember on this device", in `chrome.storage.local`. Search for `storage.`.
 - `manifest.json` lists the only permissions the extension has.
 - There is no analytics, remote code, or third-party library.
+- The popup links to this repo and its issue tracker. If you spot a bug, a security concern, or an improvement, please open an issue.
