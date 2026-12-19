@@ -20,17 +20,21 @@
     <input id="username" type="text" autocomplete="off">
     <label for="password">Password</label>
     <input id="password" type="password" autocomplete="off">
-    <label class="remember"><input id="remember" type="checkbox"> Remember on this device</label>
+    <label class="remember"><input id="remember" type="checkbox" checked> Remember on this device</label>
     <p id="rememberWarn" class="warn" hidden>Saved unencrypted in this browser profile. Don't use this on shared or public computers.</p>
     <p id="error" class="error" hidden></p>
+    <button id="reconnectBtn" hidden>Reconnect</button>
+    <button id="useSavedBtn" hidden>Use saved login</button>
     <button id="connectBtn" class="primary">Connect</button>
     <p id="storageNote" class="note"></p>
+    <button id="forgetSavedBtn" hidden>Forget saved login</button>
   </div>
 
   <div id="activeView" hidden>
-    <p id="savedNote" class="note" hidden>Login is saved on this device. Disconnecting erases it.</p>
+    <p id="savedNote" class="note" hidden>Login is saved on this device. &quot;Disconnect &amp; forget credentials&quot; erases it.</p>
     <button id="retryBtn" hidden>Retry now</button>
-    <button id="disconnectBtn">Disconnect &amp; forget credentials</button>
+    <button id="disconnectBtn">Disconnect</button>
+    <button id="forgetBtn">Disconnect &amp; forget credentials</button>
   </div>
 
   <footer class="footer">

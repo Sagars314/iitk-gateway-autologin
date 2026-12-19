@@ -6,7 +6,7 @@ Logs in to the IITK Fortinet gateway and keeps the session alive (refreshes ever
 1. Open `brave://extensions` (or `chrome://extensions`, `edge://extensions`).
 2. Turn on **Developer mode**.
 3. Click **Load unpacked** and select this folder.
-4. Pin the extension, click it, enter your username and password, optionally tick **Remember on this device**, and press **Connect**.
+4. Pin the extension, click it, enter your username and password, leave **Remember on this device** ticked (or untick it before connecting to keep credentials in memory only), and press **Connect**.
 
 ## How it works
 GET login page -> read `magic` + `4Tredir` -> POST credentials -> read `keepalive?TOKEN` from the response -> refresh that URL on a timer -> if the session dies, log in again.
@@ -17,7 +17,10 @@ GET login page -> read `magic` + `4Tredir` -> POST credentials -> read `keepaliv
 - More than 4 automatic re-logins in 15 min (e.g. another device fighting for the account): pauses and asks you to resume.
 - A rejected saved password is erased automatically so it is never retried in a loop.
 
-See PRIVACY.md. Credentials stay in memory by default; ticking **Remember on this device** saves them unencrypted in your browser profile so the extension can log in automatically on startup.
+- **Disconnect** logs out of the gateway, stops keepalive refreshes, and keeps your saved login so the extension stays disconnected until you press **Reconnect** (it will not auto-connect on restart while disconnected).
+- **Disconnect & forget credentials** logs out of the gateway and erases both the in-memory and saved credentials.
+
+See PRIVACY.md. **Remember on this device** is ticked by default (saving credentials unencrypted in your browser profile so the extension can log in automatically on startup); untick it before connecting to keep credentials in memory only.
 
 ## Status
 Beta. Built and reviewed, but still being tested against the live gateway. Issues and pull requests are welcome.

@@ -17,7 +17,7 @@ class BadCredentialsError extends Error {}
 // ---------- state (session storage only) ----------
 const DEFAULT_STATE = {
   active: false,        // true while we are managing a session
-  status: 'idle',       // idle | connecting | connected | reconnecting | offline | bad_credentials | paused
+  status: 'idle',       // idle | connecting | connected | reconnecting | offline | bad_credentials | paused | disconnected
   message: '',
   keepaliveUrl: null,
   lastOkAt: 0,
@@ -45,14 +45,24 @@ function publicState(s) {
 }
 
 async function fullStatus() {
-  const { saved } = await chrome.storage.local.get('saved');
-  return { ...publicState(await getState()), saved: !!saved };
+  const [{ saved, paused }, { creds }] = await Promise.all([
+    chrome.storage.local.get(['saved', 'paused']),
+    chrome.storage.session.get('creds')
+  ]);
+  return {
+    ...publicState(await getState()),
+    saved: !!saved,
+    savedUsername: saved?.username || '',
+    hasCreds: !!creds,
+    paused: !!paused
+  };
 }
 
 function updateBadge(s) {
   let text = '', color = '#777';
   if (s.status === 'connected') { text = 'ON'; color = '#2e9e4f'; }
   else if (s.status === 'connecting' || s.status === 'reconnecting') { text = '...'; color = '#e0a100'; }
+  else if (s.status === 'disconnected') { text = 'OFF'; color = '#777'; }
   else if (s.status !== 'idle') { text = 'OFF'; color = '#cc3b3b'; }
   chrome.action.setBadgeText({ text });
   chrome.action.setBadgeBackgroundColor({ color });
@@ -77,7 +87,7 @@ async function fetchText(url, options = {}) {
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal: ctrl.signal, ...options });
-    return { status: res.status, text: await res.text() };
+    return { status: res.status, url: res.url, text: await res.text() };
   } finally {
     clearTimeout(timer);
   }
@@ -103,6 +113,25 @@ function looksLikeLoginForm(html) {
   return /name\s*=\s*"magic"/i.test(html) || /name\s*=\s*"password"/i.test(html);
 }
 
+function maskTokens(url) {
+  return String(url || '').replace(/\?.*$/, '?XXXX');
+}
+
+function describePage(page) {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(page.text);
+  return {
+    status: page.status,
+    url: maskTokens(page.url),
+    length: page.text.length,
+    title: titleMatch ? titleMatch[1].trim().slice(0, 80) : '',
+    hasMagic: /magic/i.test(page.text),
+    hasPassword: /password/i.test(page.text),
+    hasKeepalive: /keepalive/i.test(page.text),
+    hasCountdown: /countdown/i.test(page.text),
+    hasLogout: /logout/i.test(page.text)
+  };
+}
+
 async function notify(title, message) {
   try {
     await chrome.notifications.create({ type: 'basic', iconUrl: 'icons/icon128.png', title, message });
@@ -114,8 +143,9 @@ async function doLogin(creds) {
   const page = await fetchText(LOGIN_URL);
   const form = parseInputs(page.text);
   if (!form.magic) {
-    const existing = extractKeepalive(page.text);
+    const existing = extractKeepalive(page.url) || extractKeepalive(page.text);
     if (existing) return existing;
+    console.warn('[iitk-autologin] step=getLogin unrecognised login page', describePage(page));
     throw new Error('Login page not recognised');
   }
   const body = new URLSearchParams({
@@ -128,6 +158,7 @@ async function doLogin(creds) {
   const url = extractKeepalive(res.text);
   if (url) return url;
   if (looksLikeLoginForm(res.text)) throw new BadCredentialsError('Login rejected');
+  console.warn('[iitk-autologin] step=post unexpected', describePage(res));
   throw new Error('Unexpected response from gateway');
 }
 
@@ -135,8 +166,8 @@ function backoffMs(failures) {
   return Math.min(15000 * Math.pow(2, Math.max(0, failures - 1)), 60000);
 }
 
-function classifyError(err) {
-  console.warn('[iitk-autologin]', err?.name, err?.message);
+function classifyError(err, step = 'unknown') {
+  console.warn('[iitk-autologin] step=' + step, err?.name, err?.message);
   if (err?.name === 'TypeError' || err?.name === 'AbortError') {
     return 'Cannot reach the gateway (network). Retrying automatically.';
   }
@@ -170,11 +201,11 @@ async function attemptLogin(manual) {
     });
   } catch (err) {
     if (err instanceof BadCredentialsError) {
-      await chrome.storage.local.remove('saved');
+      if (manual === false) await chrome.storage.local.remove('saved');
       await chrome.storage.session.remove('creds');
       await setState({
         active: false, status: 'bad_credentials', keepaliveUrl: null,
-        message: 'Username or password was rejected. Please check and try again.'
+        message: 'The gateway rejected this username or password. Check for typos and Caps Lock.'
       });
       notify('IITK Auto-Login stopped', 'Login was rejected. Please re-enter your credentials.');
     } else {
@@ -182,7 +213,7 @@ async function attemptLogin(manual) {
       const failures = s.failures + 1;
       await setState({
         status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
-        message: classifyError(err)
+        message: classifyError(err, 'login')
       });
     }
   }
@@ -191,6 +222,7 @@ async function attemptLogin(manual) {
 // ---------- keepalive refresh ----------
 async function refresh() {
   const s = await getState();
+  if (!s.active || s.status === 'disconnected') return;
   if (!s.keepaliveUrl) return attemptLogin(false);
 
   try {
@@ -202,20 +234,21 @@ async function refresh() {
       });
     } else {
       // Session is gone (login page, error page, anything unexpected) -> log in again
+      console.warn('[iitk-autologin] step=refresh not-keepalive', describePage(res));
       await attemptLogin(false);
     }
   } catch (err) {
     const failures = s.failures + 1;
     await setState({
       status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
-      message: classifyError(err)
+      message: classifyError(err, 'refresh')
     });
   }
 }
 
 async function tick() {
   const s = await getState();
-  if (!s.active) return;
+  if (!s.active || s.status === 'disconnected') return;
   if (s.status === 'paused' || s.status === 'bad_credentials') return;
   const now = Date.now();
   if (now < s.nextAttemptAt) return;
@@ -231,28 +264,55 @@ async function retryNow() {
 }
 
 // ---------- user actions ----------
+async function logoutBestEffort() {
+  const s = await getState();
+  if (s.keepaliveUrl) {
+    try { await fetchText(BASE + '/logout?' + s.keepaliveUrl.split('?')[1]); } catch (_) {}
+  }
+}
+
 async function connect(username, password, remember) {
+  await chrome.storage.local.remove('paused');
   await chrome.storage.session.set({ creds: { username, password } });
-  if (remember) await chrome.storage.local.set({ saved: { username, password } });
-  else await chrome.storage.local.remove('saved');
+  await setState({ ...DEFAULT_STATE, active: true, status: 'connecting' });
+  await attemptLogin(true);
+  const s = await getState();
+  if (s.status === 'connected') {
+    if (remember) await chrome.storage.local.set({ saved: { username, password } });
+    else await chrome.storage.local.remove('saved');
+  }
+  return fullStatus();
+}
+
+async function disconnect() {
+  await logoutBestEffort();
+  await setState({ ...DEFAULT_STATE, active: false, status: 'disconnected', keepaliveUrl: null });
+  await chrome.storage.local.set({ paused: true });
+  return fullStatus();
+}
+
+async function forget() {
+  await logoutBestEffort();
+  await chrome.storage.session.remove(['creds', 'state']);
+  await chrome.storage.local.remove(['saved', 'paused']);
+  updateBadge(DEFAULT_STATE);
+  return fullStatus();
+}
+
+async function reconnect() {
+  const { saved } = await chrome.storage.local.get('saved');
+  const creds = (await getCreds()) || saved;
+  if (!creds) return fullStatus();
+  await chrome.storage.local.remove('paused');
+  await chrome.storage.session.set({ creds: { username: creds.username, password: creds.password } });
   await setState({ ...DEFAULT_STATE, active: true, status: 'connecting' });
   await attemptLogin(true);
   return fullStatus();
 }
 
-async function disconnect() {
-  const s = await getState();
-  if (s.keepaliveUrl) {
-    try { await fetchText(BASE + '/logout?' + s.keepaliveUrl.split('?')[1]); } catch (_) {}
-  }
-  await chrome.storage.session.remove(['creds', 'state']);
-  await chrome.storage.local.remove('saved');   // forget saved login too
-  updateBadge(DEFAULT_STATE);
-  return fullStatus();
-}
-
 async function autoConnect() {
-  const { saved } = await chrome.storage.local.get('saved');
+  const { saved, paused } = await chrome.storage.local.get(['saved', 'paused']);
+  if (paused) return;
   const s = await getState();
   if (saved && !s.active) await connect(saved.username, saved.password, true);
 }
@@ -261,9 +321,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg.type === 'getStatus') return fullStatus();
     if (msg.type === 'connect') return enqueue(() => connect(String(msg.username), String(msg.password), !!msg.remember));
+    if (msg.type === 'useSaved') {
+      const { saved } = await chrome.storage.local.get('saved');
+      if (!saved) return fullStatus();
+      await chrome.storage.local.remove('paused');
+      return enqueue(() => connect(saved.username, saved.password, true)).then(fullStatus);
+    }
     if (msg.type === 'disconnect') return enqueue(disconnect);
+    if (msg.type === 'forget') return enqueue(forget);
+    if (msg.type === 'reconnect') return enqueue(reconnect);
     if (msg.type === 'retryNow') return enqueue(retryNow).then(fullStatus);
-  })().then(sendResponse);
+  })().catch(() => fullStatus().catch(() => DEFAULT_STATE)).then(sendResponse);
   return true; // async response
 });
 
