@@ -1,5 +1,11 @@
 const $ = id => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9._-]+$/;
+const REFRESH_EVERY_MS = 20 * 60 * 1000;
+
+function staleConnected(s) {
+  const now = Date.now();
+  return s?.status === 'connected' && (!s.lastOkAt || s.lastOkAt > now || now - s.lastOkAt >= REFRESH_EVERY_MS);
+}
 
 const LABELS = {
   connected:       ['green', 'Connected'],
@@ -13,6 +19,23 @@ const LABELS = {
 
 function fmtTime(ts) {
   return ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+function fmtDiagTime(ts) {
+  return ts ? new Date(ts).toTimeString().slice(0, 8) : '--:--:--';
+}
+
+function renderDiag(s) {
+  const now = Date.now();
+  const lines = (s.diag || []).map(d => {
+    const trans = d.from || d.to ? `${d.from || ''}->${d.to || ''}` : '-';
+    const code = [d.code, d.http !== null && d.http !== undefined ? `http=${d.http}` : ''].filter(Boolean).join(' ');
+    return `${fmtDiagTime(d.ts)} ${d.ev} ${trans}${code ? ' ' + code : ''}`;
+  });
+  const minSinceOk = s.lastOkAt ? Math.round((now - s.lastOkAt) / 60000) + 'm' : 'n/a';
+  const secUntilNext = s.nextAttemptAt ? Math.max(0, Math.ceil((s.nextAttemptAt - now) / 1000)) + 's' : '0s';
+  lines.push(`failures=${s.failures ?? 0} lastOk=${minSinceOk} nextAttempt=${secUntilNext}`);
+  $('diagLog').textContent = lines.join('\n');
 }
 
 function render(s) {
@@ -44,7 +67,7 @@ function render(s) {
 
   const canReconnect = !s.active && s.status === 'disconnected' && (s.hasCreds || s.saved);
   $('savedNote').hidden = !s.saved;
-  $('retryBtn').hidden = s.status !== 'offline' && s.status !== 'reconnecting';
+  $('retryBtn').hidden = !s.active || s.status === 'disconnected' || s.status === 'bad_credentials' || (s.status === 'connected' && !staleConnected(s));
   $('reconnectBtn').hidden = !canReconnect;
   $('useSavedBtn').hidden = canReconnect || s.active || !s.saved;
   $('forgetSavedBtn').hidden = s.active || !(s.hasCreds || s.saved);
@@ -53,6 +76,7 @@ function render(s) {
     $('username').value = s.savedUsername;
   }
   updateStorageNote();
+  renderDiag(s);
 }
 
 async function refreshStatus() {
@@ -134,6 +158,14 @@ async function handleForget(btn) {
 $('forgetBtn').addEventListener('click', () => handleForget($('forgetBtn')));
 $('forgetSavedBtn').addEventListener('click', () => handleForget($('forgetSavedBtn')));
 
+$('copyDiagBtn').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('diagLog').textContent);
+    $('copyDiagBtn').textContent = 'Copied';
+    setTimeout(() => { $('copyDiagBtn').textContent = 'Copy'; }, 1500);
+  } catch (_) {}
+});
+
 chrome.storage.onChanged.addListener((_c, area) => { if (area === 'session') refreshStatus(); });
 function updateStorageNote() {
   const on = $('remember').checked;
@@ -147,7 +179,7 @@ updateStorageNote();
 (async () => {
   let s = await chrome.runtime.sendMessage({ type: 'getStatus' });
   render(s);
-  if (s?.status === 'offline') {
+  if (s?.active && (s.status === 'offline' || s.status === 'reconnecting' || staleConnected(s))) {
     s = await chrome.runtime.sendMessage({ type: 'retryNow' });
     render(s);
   }

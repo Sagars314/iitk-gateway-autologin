@@ -8,9 +8,12 @@
 const BASE = 'https://gateway.iitk.ac.in:1003';
 const LOGIN_URL = BASE + '/login?';
 const REFRESH_EVERY_MS = 20 * 60 * 1000;   // gateway timeout is 40 min; refresh well before
+const SESSION_MAX_AGE_MS = 40 * 60 * 1000;
+const WAKE_GAP_MS = 2 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15000;
 const MAX_AUTO_RELOGINS = 4;               // login-war protection...
 const RELOGIN_WINDOW_MS = 15 * 60 * 1000;  // ...within this window
+const MAX_DIAG = 20;
 
 class BadCredentialsError extends Error {}
 
@@ -26,15 +29,41 @@ const DEFAULT_STATE = {
   loginTimes: []
 };
 
+const DIAG_EVENTS = new Set(['state', 'login_err', 'refresh_err', 'retry', 'wake', 'stale_reset', 'alarm']);
+let diagQueue = Promise.resolve();
+
+function addDiag(ev, code = '', extra = {}) {
+  if (!DIAG_EVENTS.has(ev)) return diagQueue;
+  const entry = {
+    ts: Date.now(),
+    ev,
+    from: typeof extra.from === 'string' ? extra.from : '',
+    to: typeof extra.to === 'string' ? extra.to : '',
+    code: typeof code === 'string' ? code : '',
+    http: typeof extra.http === 'number' ? extra.http : null
+  };
+  const p = diagQueue.then(async () => {
+    const { diag } = await chrome.storage.session.get('diag');
+    const next = [...(Array.isArray(diag) ? diag : []), entry].slice(-MAX_DIAG);
+    await chrome.storage.session.set({ diag: next });
+  });
+  diagQueue = p.catch(() => {});
+  return p;
+}
+
 async function getState() {
   const { state } = await chrome.storage.session.get('state');
   return { ...DEFAULT_STATE, ...(state || {}) };
 }
 
 async function setState(patch) {
-  const s = { ...(await getState()), ...patch };
+  const prev = await getState();
+  const s = { ...prev, ...patch };
   await chrome.storage.session.set({ state: s });
   updateBadge(s);
+  if (patch.status && patch.status !== prev.status) {
+    await addDiag('state', '', { from: prev.status, to: s.status });
+  }
   return s;
 }
 
@@ -45,16 +74,17 @@ function publicState(s) {
 }
 
 async function fullStatus() {
-  const [{ saved, paused }, { creds }] = await Promise.all([
+  const [{ saved, paused }, { creds, diag }] = await Promise.all([
     chrome.storage.local.get(['saved', 'paused']),
-    chrome.storage.session.get('creds')
+    chrome.storage.session.get(['creds', 'diag'])
   ]);
   return {
     ...publicState(await getState()),
     saved: !!saved,
     savedUsername: saved?.username || '',
     hasCreds: !!creds,
-    paused: !!paused
+    paused: !!paused,
+    diag: Array.isArray(diag) ? diag : []
   };
 }
 
@@ -72,6 +102,8 @@ async function getCreds() {
   const { creds } = await chrome.storage.session.get('creds');
   return creds || null;
 }
+
+let loginInFlight = false;
 
 // ---------- serialise all network work ----------
 let queue = Promise.resolve();
@@ -174,56 +206,75 @@ function classifyError(err, step = 'unknown') {
   return `Unexpected response from the gateway: ${err?.message}. Retrying automatically.`;
 }
 
-async function attemptLogin(manual) {
-  const creds = await getCreds();
-  if (!creds) { await setState({ active: false, status: 'idle', message: '' }); return; }
-
-  let s = await getState();
-  const now = Date.now();
-  const recent = s.loginTimes.filter(t => now - t < RELOGIN_WINDOW_MS);
-  if (!manual && recent.length >= MAX_AUTO_RELOGINS) {
-    await setState({
-      status: 'paused', loginTimes: recent,
-      message: 'Logged in too many times in a short period. Is this account used on another device? Press Connect to resume.'
-    });
-    notify('IITK Auto-Login paused', 'Too many re-logins. Another device may be using this account.');
-    return;
+async function recoverStaleState() {
+  const s = await getState();
+  if ((s.status === 'connecting' || s.status === 'reconnecting') && !loginInFlight) {
+    await addDiag('stale_reset', 'interrupted', { from: s.status, to: 'offline' });
+    return setState({ status: 'offline', nextAttemptAt: 0 });
   }
+  return s;
+}
 
-  await setState({ status: manual ? 'connecting' : 'reconnecting', message: '', loginTimes: manual ? [] : recent });
-
+async function attemptLogin(manual) {
+  loginInFlight = true;
   try {
-    const url = await doLogin(creds);
-    s = await getState();
-    await setState({
-      status: 'connected', message: '', keepaliveUrl: url, lastOkAt: Date.now(),
-      failures: 0, nextAttemptAt: 0, loginTimes: [...s.loginTimes, Date.now()]
-    });
-  } catch (err) {
-    if (err instanceof BadCredentialsError) {
-      if (manual === false) await chrome.storage.local.remove('saved');
-      await chrome.storage.session.remove('creds');
+    const creds = await getCreds();
+    if (!creds) { await setState({ active: false, status: 'idle', message: '' }); return; }
+
+    let s = await getState();
+    const now = Date.now();
+    const recent = s.loginTimes.filter(t => now - t < RELOGIN_WINDOW_MS);
+    if (!manual && recent.length >= MAX_AUTO_RELOGINS) {
       await setState({
-        active: false, status: 'bad_credentials', keepaliveUrl: null,
-        message: 'The gateway rejected this username or password. Check for typos and Caps Lock.'
+        status: 'paused', loginTimes: recent,
+        message: 'Logged in too many times in a short period. Is this account used on another device? Press Retry now to resume.'
       });
-      notify('IITK Auto-Login stopped', 'Login was rejected. Please re-enter your credentials.');
-    } else {
-      s = await getState();
-      const failures = s.failures + 1;
-      await setState({
-        status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
-        message: classifyError(err, 'login')
-      });
+      notify('IITK Auto-Login paused', 'Too many re-logins. Another device may be using this account.');
+      return;
     }
+
+    await setState({ status: manual ? 'connecting' : 'reconnecting', message: '', loginTimes: manual ? [] : recent });
+
+    try {
+      const url = await doLogin(creds);
+      s = await getState();
+      await setState({
+        status: 'connected', message: '', keepaliveUrl: url, lastOkAt: Date.now(),
+        failures: 0, nextAttemptAt: 0, loginTimes: [...s.loginTimes, Date.now()]
+      });
+    } catch (err) {
+      await addDiag('login_err', err?.name || 'Error');
+      if (err instanceof BadCredentialsError) {
+        if (manual === false) await chrome.storage.local.remove('saved');
+        await chrome.storage.session.remove('creds');
+        await setState({
+          active: false, status: 'bad_credentials', keepaliveUrl: null,
+          message: 'The gateway rejected this username or password. Check for typos and Caps Lock.'
+        });
+        notify('IITK Auto-Login stopped', 'Login was rejected. Please re-enter your credentials.');
+      } else {
+        s = await getState();
+        const failures = s.failures + 1;
+        await setState({
+          status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
+          message: classifyError(err, 'login')
+        });
+      }
+    }
+  } finally {
+    loginInFlight = false;
   }
 }
 
 // ---------- keepalive refresh ----------
 async function refresh() {
-  const s = await getState();
+  const s = await recoverStaleState();
   if (!s.active || s.status === 'disconnected') return;
-  if (!s.keepaliveUrl) return attemptLogin(false);
+  const now = Date.now();
+  if (!s.keepaliveUrl || !s.lastOkAt || s.lastOkAt > now || now - s.lastOkAt >= SESSION_MAX_AGE_MS) {
+    if (s.keepaliveUrl) await setState({ keepaliveUrl: null });
+    return attemptLogin(false);
+  }
 
   try {
     const res = await fetchText(s.keepaliveUrl);
@@ -238,6 +289,7 @@ async function refresh() {
       await attemptLogin(false);
     }
   } catch (err) {
+    await addDiag('refresh_err', err?.name || 'Error');
     const failures = s.failures + 1;
     await setState({
       status: 'offline', failures, nextAttemptAt: Date.now() + backoffMs(failures),
@@ -247,20 +299,38 @@ async function refresh() {
 }
 
 async function tick() {
-  const s = await getState();
-  if (!s.active || s.status === 'disconnected') return;
-  if (s.status === 'paused' || s.status === 'bad_credentials') return;
+  ensureAlarm();
+  let s = await recoverStaleState();
   const now = Date.now();
-  if (now < s.nextAttemptAt) return;
-  if (s.status === 'connected' && now - s.lastOkAt < REFRESH_EVERY_MS) return;
+  const { lastTickAt } = await chrome.storage.session.get('lastTickAt');
+  await chrome.storage.session.set({ lastTickAt: now });
+  let wake = false;
+  if (lastTickAt && (now - lastTickAt > WAKE_GAP_MS || lastTickAt > now)) {
+    wake = true;
+    await addDiag('wake', 'gap');
+    s = await setState({ nextAttemptAt: 0, failures: 0 });
+  }
+  if (!s.active || s.status === 'disconnected' || s.status === 'bad_credentials') return;
+  if (s.status === 'paused') {
+    const recent = s.loginTimes.filter(t => now - t < RELOGIN_WINDOW_MS);
+    if (recent.length >= MAX_AUTO_RELOGINS) return;
+    await setState({ loginTimes: recent });
+  }
+  const nextAttemptAt = s.nextAttemptAt - now > 60000 ? 0 : s.nextAttemptAt;
+  if (now < nextAttemptAt) return;
+  if (s.status === 'connected' && !wake && s.lastOkAt <= now && now - s.lastOkAt < REFRESH_EVERY_MS) return;
   await refresh();
 }
 
 async function retryNow() {
-  const s = await getState();
-  if (!s.active || (s.status !== 'offline' && s.status !== 'reconnecting')) return;
-  await setState({ nextAttemptAt: 0 });
-  await tick();
+  const s = await recoverStaleState();
+  if (!s.active || s.status === 'disconnected' || s.status === 'bad_credentials') {
+    await addDiag('retry', 'ignored', { from: s.status });
+    return;
+  }
+  await addDiag('retry', 'ran', { from: s.status });
+  await setState({ nextAttemptAt: 0, failures: 0, keepaliveUrl: null });
+  await attemptLogin(true);
 }
 
 // ---------- user actions ----------
@@ -293,7 +363,7 @@ async function disconnect() {
 
 async function forget() {
   await logoutBestEffort();
-  await chrome.storage.session.remove(['creds', 'state']);
+  await chrome.storage.session.remove(['creds', 'state', 'diag']);
   await chrome.storage.local.remove(['saved', 'paused']);
   updateBadge(DEFAULT_STATE);
   return fullStatus();
@@ -318,6 +388,7 @@ async function autoConnect() {
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  ensureAlarm();
   (async () => {
     if (msg.type === 'getStatus') return fullStatus();
     if (msg.type === 'connect') return enqueue(() => connect(String(msg.username), String(msg.password), !!msg.remember));
@@ -337,12 +408,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // ---------- scheduling ----------
 function ensureAlarm() {
-  chrome.alarms.get('tick', a => { if (!a) chrome.alarms.create('tick', { periodInMinutes: 0.5 }); });
+  chrome.alarms.get('tick', a => {
+    if (!a) {
+      chrome.alarms.create('tick', { periodInMinutes: 0.5 });
+      addDiag('alarm', 'created');
+    }
+  });
 }
 chrome.runtime.onInstalled.addListener(ensureAlarm);
 chrome.runtime.onStartup.addListener(ensureAlarm);
 chrome.runtime.onStartup.addListener(() => enqueue(autoConnect));
 chrome.runtime.onInstalled.addListener(() => enqueue(autoConnect));
 chrome.alarms.onAlarm.addListener(a => { if (a.name === 'tick') enqueue(tick); });
-try { self.addEventListener('online', () => enqueue(retryNow)); } catch (_) {}
 ensureAlarm();

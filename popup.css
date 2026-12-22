@@ -30,7 +30,17 @@ button:disabled { opacity: .6; cursor: default; }
 .footer a { display: flex; align-items: center; gap: 6px; color: #1f5fa8; text-decoration: none; margin-top: 4px; }
 .footer a:hover { text-decoration: underline; }
 .footer svg { flex: none; }
+.diag { margin-top: 12px; font-size: 11px; }
+.diag summary { cursor: pointer; color: #666; user-select: none; }
+.diag-log {
+  margin: 6px 0 0; padding: 6px; border: 1px solid #ddd; border-radius: 6px;
+  background: #f7f7f7; font: 10px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-height: 140px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#copyDiagBtn { margin-top: 6px; padding: 5px 8px; font-size: 11px; }
 @media (prefers-color-scheme: dark) {
   .footer { border-top-color: #444; }
   .footer a { color: #7fb2ee; }
+  .diag summary { color: #aaa; }
+  .diag-log { background: #242426; border-color: #444; color: #ddd; }
 }
