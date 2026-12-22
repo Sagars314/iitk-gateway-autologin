@@ -143,7 +143,15 @@ A background service worker handles authentication, scheduling, state and recove
 | **Gateway unreachable** | Check your network. The extension retries automatically; press **Retry now** to try immediately. |
 | **Unexpected gateway page** | The gateway answered with a page the extension doesn't recognise. Please [open an issue](https://github.com/Sagars314/iitk-gateway-autologin/issues) with the log lines below. |
 | **Username or password rejected** | Check for typos and Caps Lock. A failed manual attempt doesn't change your saved login. |
-| **Paused** | The extension logged in several times in a short period, which can happen when another device uses the same account. Press **Disconnect**, then **Reconnect**. |
+| **Paused** | The extension logged in several times in a short period, which can happen when another device uses the same account. It resumes by itself after a short while, or you can press **Retry now** to resume immediately. |
+
+### Diagnostics
+
+1. Open the extension popup.
+2. Expand **Diagnostics**.
+3. Press **Copy** and paste the output into your issue.
+
+The diagnostics output contains only timestamps, state names and error names, and no passwords, usernames, tokens or page contents.
 
 ### Reading the logs
 
